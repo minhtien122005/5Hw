@@ -1,0 +1,157 @@
+# Cài đặt các thư viện cần thiết
+!pip install gradio tensorflow tensorflow-datasets opencv-python-headless scikit-learn scikit-image
+
+# Các bước quan trọng: Nhập (import) thư viện
+import numpy as np
+import tensorflow as tf
+import tensorflow_datasets as tfds
+import cv2
+import gradio as gr
+import os
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Dense
+from tensorflow.keras.utils import to_categorical
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from skimage.feature import local_binary_pattern
+
+# --- 1. Hàm Trích xuất Đặc trưng ---
+
+def extract_features(image_np):
+    """
+    Biến ảnh đầu vào (numpy array) thành một vector đặc trưng.
+    Kết hợp 2 phương pháp:
+    1. Biểu đồ màu HSV (512 chiều)
+    2. Biểu đồ Local Binary Patterns (LBP) (26 chiều)
+    """
+    try:
+        # Bước 1: Thay đổi kích thước ảnh để đồng nhất
+        image_resized = cv2.resize(image_np, (100, 100))
+
+        # Bước 2: Trích xuất đặc trưng màu sắc (Color Histogram)
+        hsv = cv2.cvtColor(image_resized, cv2.COLOR_RGB2HSV)
+        hist_color = cv2.calcHist([hsv], [0, 1, 2], None, [8, 8, 8], [0, 180, 0, 256, 0, 256])
+        cv2.normalize(hist_color, hist_color)
+        hist_color = hist_color.flatten()
+
+        # Bước 3: Trích xuất đặc trưng kết cấu (LBP)
+        gray = cv2.cvtColor(image_resized, cv2.COLOR_RGB2GRAY)
+        radius = 3
+        n_points = 8 * radius
+        lbp = local_binary_pattern(gray, n_points, radius, method='uniform')
+        
+        n_bins = n_points + 2
+        hist_lbp, _ = np.histogram(lbp.ravel(), bins=n_bins, range=(0, n_bins))
+        
+        hist_lbp = hist_lbp.astype("float")
+        hist_lbp /= (hist_lbp.sum() + 1e-6) # Chuẩn hóa
+
+        # Bước 4: Kết hợp hai loại đặc trưng
+        combined_features = np.concatenate([hist_color, hist_lbp])
+        return combined_features
+
+    except Exception as e:
+        print(f"Lỗi xử lý ảnh: {e}")
+        # Trả về vector 0 nếu ảnh bị lỗi
+        return np.zeros(512 + 26) # 538
+
+# --- 2. Hàm Huấn luyện Mô hình ---
+
+def train_model():
+    # Bước 1: Tải bộ dữ liệu hoa
+    ds, ds_info = tfds.load('tf_flowers', split='train', with_info=True, as_supervised=False)
+    class_names = ds_info.features['label'].names
+    num_classes = ds_info.features['label'].num_classes
+
+    X_list = []
+    y_list = []
+
+    # Bước 2: Trích xuất đặc trưng từ toàn bộ dữ liệu
+    for example in tfds.as_numpy(ds):
+        features = extract_features(example['image'])
+        X_list.append(features)
+        y_list.append(example['label'])
+
+    # Bước 3: Chuẩn bị dữ liệu (chuyển sang NumPy và One-hot)
+    X = np.array(X_list)
+    y = np.array(y_list)
+    input_shape_size = X.shape[1] # Kích thước vector đặc trưng (538)
+    y_one_hot = to_categorical(y, num_classes=num_classes)
+
+    # Bước 4: Chia dữ liệu và Chuẩn hóa (Scaling)
+    X_train, _, y_train, _ = train_test_split(X, y_one_hot, test_size=0.2, random_state=42)
+    
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+
+    # Bước 5: Xây dựng mô hình Mạng Nơ-ron Nhân tạo (ANN)
+    model = Sequential([
+        Dense(64, input_shape=(input_shape_size,), activation='relu'),
+        Dense(32, activation='relu'),
+        Dense(num_classes, activation='softmax')
+    ])
+    model.compile(optimizer='adam', loss='categorical_crossentropy', metrics=['accuracy'])
+
+    # Bước 6: Huấn luyện mô hình (verbose=0 để tắt log)
+    model.fit(X_train_scaled, y_train, epochs=150, batch_size=32, verbose=0)
+
+    return model, scaler, class_names
+
+# Các bước quan trọng: Gọi hàm huấn luyện để lấy mô hình
+# (Quá trình này sẽ chạy "im lặng" và có thể mất vài phút)
+print("Đang huấn luyện mô hình, vui lòng chờ...")
+model, scaler, class_names = train_model()
+print("Huấn luyện hoàn tất. Khởi động giao diện...")
+
+# --- 3. Hàm Dự đoán cho Gradio ---
+
+def predict_from_image(image_input):
+    """
+    Hàm này nhận ảnh đầu vào từ Gradio và trả về dự đoán.
+    """
+    if image_input is None:
+        return {name: 0.0 for name in class_names}
+
+    image_np = np.array(image_input)
+
+    # Bước 1: Trích xuất đặc trưng
+    features = extract_features(image_np)
+
+    # Bước 2: Chuẩn bị dữ liệu và Scale
+    input_data = np.array([features])
+    input_scaled = scaler.transform(input_data)
+
+    # Bước 3: Dự đoán bằng mô hình ANN
+    prediction = model.predict(input_scaled)
+
+    # Bước 4: Định dạng kết quả đầu ra
+    confidences = {class_names[i]: float(prediction[0][i]) for i in range(len(class_names))}
+    return confidences
+
+# --- 4. Giao diện Gradio ---
+
+# Các bước quan trọng: Xây dựng giao diện
+with gr.Blocks(theme=gr.themes.Soft()) as demo:
+    gr.Markdown("Dự đoán 5 loài hoa Sử dụng ANN")
+    
+    gr.Markdown(f"Các loài hoa: `{', '.join(class_names)}`")
+
+    with gr.Row():
+        with gr.Column(scale=1):
+            input_image = gr.Image(type="pil", label="Chọn ảnh hoa của bạn")
+            predict_btn_img = gr.Button("Dự đoán (bằng ANN)", variant="primary")
+
+        with gr.Column(scale=2):
+            output_label_img = gr.Label(num_top_classes=5, label="Xác suất")
+
+    # Các bước quan trọng: Gán sự kiện click cho nút
+    predict_btn_img.click(
+        fn=predict_from_image,
+        inputs=input_image,
+        outputs=[output_label_img]
+    )
+
+    gr.Markdown("--- \n Make by: Nguyễn Minh Tiến, 31231020122, Robot&Ai K49 (đã được chỉnh sửa theo yêu cầu đặc biệt)")
+
+# Các bước quan trọng: Chạy giao diện
+demo.launch(debug=True)
