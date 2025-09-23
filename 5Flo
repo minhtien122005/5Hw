@@ -151,7 +151,7 @@ with gr.Blocks(theme=gr.themes.Soft()) as demo:
         outputs=[output_label_img]
     )
 
-    gr.Markdown("--- \n Make by: Nguyễn Minh Tiến, 31231020122, Robot&Ai K49 (đã được chỉnh sửa theo yêu cầu đặc biệt)")
+    gr.Markdown("--- \n Make by: Nguyễn Minh Tiến, 31231020122, Robot&Ai K49 ")
 
 # Các bước quan trọng: Chạy giao diện
 demo.launch(debug=True)
